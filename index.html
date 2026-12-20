@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kugelspiel">
+<meta name="theme-color" content="#11141d">
+<title>Kugelspiel</title>
+<style>
+  html,body{margin:0;padding:0;background:#11141d;color:#ebeef5;height:100%;}
+  body{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;
+       font-family:-apple-system,'Segoe UI',Arial,Helvetica,sans-serif;overflow:hidden;
+       -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;
+       padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);box-sizing:border-box;}
+  #game{display:flex;flex-direction:column;align-items:center;}
+  canvas{display:block;outline:none;box-shadow:0 10px 40px rgba(0,0,0,.6);cursor:pointer;touch-action:none;width:300px;height:200px;}
+  #buttons{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;justify-content:center;}
+  #buttons button{font:600 15px -apple-system,'Segoe UI',Arial,sans-serif;color:#ebeef5;background:#1e222e;border:1px solid #3e445a;
+       border-radius:10px;padding:10px 14px;min-height:44px;cursor:pointer;touch-action:manipulation;-webkit-appearance:none;appearance:none;}
+  #buttons button:active{background:#2c3244;}
+  #bDiag.on{color:#78dc8c;border-color:#4d7a58;}
+  #nojs{max-width:420px;margin:24px;padding:20px 22px;border-radius:14px;background:#1e222e;border:1px solid #3e445a;line-height:1.45;font-size:16px;}
+  #nojs h1{margin:0 0 10px;font-size:22px;color:#ffcc4d;}
+</style>
+</head>
+<body>
+<div id="nojs">
+  <h1>Kugelspiel</h1>
+  <p>Das Spiel braucht JavaScript, und das ist hier gerade blockiert.</p>
+  <p>Auf dem iPhone passiert das in der <b>Vorschau</b> (Dateien-App, Mail, Nachrichten). Dort laufen keine Spiele.</p>
+  <p><b>So geht&#39;s:</b> In der Vorschau auf das Teilen-Symbol tippen und <b>„In Safari öffnen“</b> wählen, oder die Datei über einen Link/Server direkt in Safari aufrufen.</p>
+</div>
+<div id="game" style="display:none">
+  <canvas id="c" tabindex="0"></canvas>
+  <div id="buttons">
+    <button id="bDiag" type="button">Diagonalen: AN</button>
+    <button id="bSkip" type="button">Zug überspringen</button>
+    <button id="bNew" type="button">Neustart</button>
+  </div>
+</div>
+<script>
+document.getElementById("nojs").style.display="none";
+document.getElementById("game").style.display="flex";
+</script>
+<script>
+"use strict";
+// ------------------------------- Konstanten ---------------------------------
+const SIZE = 6, CELL = 84, PANEL_W = 250;
+const WIDTH = SIZE * CELL + PANEL_W, HEIGHT = SIZE * CELL;
+const MOVE_SPEED = 560.0, POP_TIME = 0.40, DROP_TIME = 0.45;
+const START_BALLS = 9, POINTS_PER_BALL = 10;
+const COLORS = [[231,76,60],[52,152,219],[46,204,113],[155,89,182]];
+const NUM_COLORS = COLORS.length;
+const LINE_DIRS = [[0,1],[1,0],[1,1],[1,-1]];
+const LINE_DIRS_HV = [[0,1],[1,0]];
+const DIRS4 = [[-1,0],[1,0],[0,-1],[0,1]];
+const BG_BOARD=[30,34,46], BG_PANEL=[17,20,29], GRID_LINE=[62,68,90], TXT=[235,238,245],
+      TXT_DIM=[150,156,172], ACCENT=[255,204,77], BAD=[255,99,99], GOOD=[120,220,140];
+const MAX_HIGHSCORES = 10;
+const STORE_KEY = "kugelspiel.highscores";
+
+function blend(c1, c2, t){ t=Math.max(0,Math.min(1,t)); return c1.map((a,i)=>Math.trunc(a+(c2[i]-a)*t)); }
+function rgb(c, a){ return a===undefined ? "rgb("+c[0]+","+c[1]+","+c[2]+")" : "rgba("+c[0]+","+c[1]+","+c[2]+","+a+")"; }
+function randrange(n){ return Math.floor(Math.random()*n); }
+function sample(arr, k){ const a=arr.slice(); for(let i=a.length-1;i>0;i--){const j=randrange(i+1);[a[i],a[j]]=[a[j],a[i]];} return a.slice(0,k); }
+function key(r,c){ return r*SIZE+c; }
+function dist(a,b){ return Math.hypot(a[0]-b[0], a[1]-b[1]); }
+
+// ------------------------------- Highscore -----------------------------------
+let memoryScores = null;   // Fallback, falls localStorage gesperrt ist
+function loadHighscores(){
+  let data = null;
+  try { const raw = window.localStorage.getItem(STORE_KEY); if (raw) data = JSON.parse(raw); } catch(e) { data = memoryScores; }
+  if (data === null && memoryScores) data = memoryScores;
+  if (!Array.isArray(data)) return [];
+  const entries = data.filter(e => e && typeof e === "object" && Number.isInteger(e.score));
+  entries.sort((a,b)=>b.score-a.score);
+  return entries.slice(0, MAX_HIGHSCORES);
+}
+function today(){ const d=new Date(); const p=n=>String(n).padStart(2,"0"); return p(d.getDate())+"."+p(d.getMonth()+1)+"."+d.getFullYear(); }
+function saveHighscore(score, turn){
+  let entries = loadHighscores();
+  const entry = {score:score, turn:turn, date:today()};
+  entries.push(entry);
+  entries.sort((a,b)=>b.score-a.score);   // stabil wie Python
+  entries = entries.slice(0, MAX_HIGHSCORES);
+  memoryScores = entries;
+  try { window.localStorage.setItem(STORE_KEY, JSON.stringify(entries)); } catch(e) {}
+  return [entries, entries.indexOf(entry)];
+}
+
+// ------------------------------- Spiellogik ----------------------------------
+class Game {
+  constructor(){ this.diagonals = true; this.reset(); }
+  reset(){
+    // Diagonal-Schalter bleibt über Neustarts erhalten
+    while (true){
+      this.grid = Array.from({length:SIZE}, ()=>Array(SIZE).fill(null));
+      const cells=[]; for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++) cells.push([r,c]);
+      for (const [r,c] of sample(cells, START_BALLS)) this.grid[r][c] = randrange(NUM_COLORS);
+      if (this.findMatches().size === 0) break;
+    }
+    this.score=0; this.turn=1; this.state="SELECT"; this.selected=null; this.reachable=new Set();
+    this.message="Wähle eine Kugel"; this.chain=1; this.afterResolve="spawn";
+    this.highscores=loadHighscores(); this.hsIndex=-1;
+    this.move=null; this.pops=[]; this.drops=[]; this.popups=[];
+  }
+  inBoard(r,c){ return r>=0 && r<SIZE && c>=0 && c<SIZE; }
+  emptyCells(){ const out=[]; for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++) if(this.grid[r][c]===null) out.push([r,c]); return out; }
+  static center(r,c){ return [c*CELL+Math.floor(CELL/2), r*CELL+Math.floor(CELL/2)]; }
+  findMatches(){
+    const matched=new Set(); const dirs=this.diagonals?LINE_DIRS:LINE_DIRS_HV;
+    for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++){
+      const color=this.grid[r][c]; if(color===null) continue;
+      for(const [dr,dc] of dirs){
+        const run=[]; let nr=r, nc=c;
+        while(this.inBoard(nr,nc) && this.grid[nr][nc]===color){ run.push(key(nr,nc)); nr+=dr; nc+=dc; }
+        if(run.length>=3) run.forEach(k=>matched.add(k));
+      }
+    }
+    return matched;
+  }
+  reachableFrom(start){
+    const seen=new Set(); const q=[start];
+    while(q.length){
+      const [r,c]=q.shift();
+      for(const [dr,dc] of DIRS4){
+        const nr=r+dr, nc=c+dc;
+        if(this.inBoard(nr,nc) && !seen.has(key(nr,nc)) && this.grid[nr][nc]===null){ seen.add(key(nr,nc)); q.push([nr,nc]); }
+      }
+    }
+    return seen;
+  }
+  findPath(start, target){
+    const prev=new Map(); prev.set(key(start[0],start[1]), null); const q=[start];
+    while(q.length){
+      let [r,c]=q.shift();
+      if(r===target[0] && c===target[1]){
+        const path=[[r,c]]; let p=prev.get(key(r,c));
+        while(p!==null){ path.push(p); p=prev.get(key(p[0],p[1])); }
+        return path.reverse();
+      }
+      for(const [dr,dc] of DIRS4){
+        const nr=r+dr, nc=c+dc;
+        if(this.inBoard(nr,nc) && !prev.has(key(nr,nc)) && this.grid[nr][nc]===null){ prev.set(key(nr,nc),[r,c]); q.push([nr,nc]); }
+      }
+    }
+    return null;
+  }
+  gameOver(message){
+    this.state="GAMEOVER"; this.message=message;
+    [this.highscores, this.hsIndex] = saveHighscore(this.score, this.turn);
+  }
+  hasAnyMove(){
+    if(this.emptyCells().length===0) return false;
+    for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++)
+      if(this.grid[r][c]!==null && this.reachableFrom([r,c]).size>0) return true;
+    return false;
+  }
+  select(r,c){
+    const color=this.grid[r][c];
+    if(color!==null){
+      if(this.selected && this.selected[0]===r && this.selected[1]===c){
+        this.selected=null; this.reachable=new Set(); this.message="Wähle eine Kugel";
+      } else {
+        this.selected=[r,c]; this.reachable=this.reachableFrom([r,c]);
+        this.message = this.reachable.size ? "Zielfeld anklicken" : "Von hier ist nichts erreichbar";
+      }
+    } else if(this.selected && this.reachable.has(key(r,c))){
+      this.startMove([r,c]);
+    } else {
+      this.selected=null; this.reachable=new Set(); this.message="Wähle eine Kugel";
+    }
+  }
+  startMove(target){
+    const path=this.findPath(this.selected, target);
+    if(path===null){ this.message="Kein freier Weg dorthin!"; return; }
+    const [r,c]=this.selected;
+    const pts=path.map(rc=>Game.center(rc[0],rc[1]));
+    let total=0; for(let i=0;i<pts.length-1;i++) total+=dist(pts[i],pts[i+1]);
+    this.move={path, target, color:this.grid[r][c], pts, dist:0, total};
+    this.grid[r][c]=null; this.selected=null; this.reachable=new Set(); this.state="MOVE";
+  }
+  updateMove(dt){
+    this.move.dist += MOVE_SPEED*dt;
+    if(this.move.dist >= this.move.total){
+      const [r,c]=this.move.target; this.grid[r][c]=this.move.color; this.move=null;
+      if(this.findMatches().size){ this.chain=1; this.afterResolve="spawn"; this.resolve(); }
+      else this.beginSpawn();
+    }
+  }
+  passTurn(){ if(this.state==="SELECT") this.beginSpawn(); }
+  beginSpawn(){
+    const empties=this.emptyCells();
+    if(empties.length<3){ this.gameOver("Kein Platz für 3 neue Kugeln!"); return; }
+    for(const [r,c] of sample(empties,3)) this.drops.push({r,c,color:randrange(NUM_COLORS),t:0});
+    this.state="SPAWN";
+  }
+  updateSpawn(dt){
+    for(const d of this.drops) d.t += dt/DROP_TIME;
+    if(this.drops.every(d=>d.t>=1)){
+      for(const d of this.drops) this.grid[d.r][d.c]=d.color;
+      this.drops=[];
+      if(this.findMatches().size){ this.chain=1; this.afterResolve="endturn"; this.resolve(); }
+      else this.endTurn();
+    }
+  }
+  resolve(){
+    const matched=this.findMatches();
+    if(!matched.size){ if(this.afterResolve==="spawn") this.beginSpawn(); else this.endTurn(); return; }
+    const gained=matched.size*POINTS_PER_BALL*this.chain;
+    this.score+=gained;
+    let cx=0, cy=0; const list=[...matched].map(k=>[Math.floor(k/SIZE), k%SIZE]);
+    for(const [r,c] of list){ const p=Game.center(r,c); cx+=p[0]; cy+=p[1]; }
+    cx/=list.length; cy/=list.length;
+    this.popups.push({text:"+"+gained, pos:[cx,cy], t:0});
+    if(this.chain>1) this.popups.push({text:"Kette x"+this.chain+"!", pos:[cx,cy-24], t:0});
+    for(const [r,c] of list){ this.pops.push({pos:Game.center(r,c), color:this.grid[r][c], t:0}); this.grid[r][c]=null; }
+    this.state="POP";
+  }
+  updatePop(dt){
+    for(const p of this.pops) p.t+=dt;
+    if(this.pops.every(p=>p.t>=POP_TIME)){
+      this.pops=[];
+      if(this.findMatches().size){ this.chain+=1; this.resolve(); }
+      else if(this.afterResolve==="spawn") this.beginSpawn();
+      else this.endTurn();
+    }
+  }
+  endTurn(){
+    this.turn+=1; this.chain=1;
+    if(!this.hasAnyMove()){ this.gameOver("Keine Züge mehr möglich!"); return; }
+    this.state="SELECT"; this.message="Wähle eine Kugel";
+  }
+  update(dt){
+    for(const p of this.popups) p.t+=dt;
+    this.popups=this.popups.filter(p=>p.t<1.1);
+    if(this.state==="MOVE") this.updateMove(dt);
+    else if(this.state==="POP") this.updatePop(dt);
+    else if(this.state==="SPAWN") this.updateSpawn(dt);
+  }
+  handleKey(k){
+    if(k==="r"){ this.reset(); return true; }
+    if(this.state==="SELECT"){
+      if(k===" "){ this.passTurn(); return true; }
+      if(k==="d"){ this.diagonals=!this.diagonals; this.message=this.diagonals?"Diagonale Reihen: AN":"Diagonale Reihen: AUS"; return true; }
+      if(k==="escape"){ this.selected=null; this.reachable=new Set(); this.message="Auswahl aufgehoben"; return true; }
+    }
+    return false;
+  }
+}
+
+function pointAlong(pts, d){
+  for(let i=0;i<pts.length-1;i++){
+    const seg=dist(pts[i],pts[i+1]);
+    if(d<=seg || i===pts.length-2){
+      const t=seg?d/seg:0;
+      return [pts[i][0]+(pts[i+1][0]-pts[i][0])*t, pts[i][1]+(pts[i+1][1]-pts[i][1])*t];
+    }
+    d-=seg;
+  }
+  return pts[pts.length-1];
+}
+
+// ------------------------------- Darstellung ---------------------------------
+const canvas=document.getElementById("c");
+const ctx=canvas.getContext("2d");
+// pygame-Standardschrift (SysFont(None, n)) ist etwa 0.6875*n Pixel groß
+const FONT = n => "bold " + Math.round(n*0.6875) + "px 'Segoe UI', Arial, Helvetica, sans-serif";
+const F_TITLE=FONT(40), F_BIG=FONT(30), F_NORM=FONT(22), F_SMALL=FONT(18);
+
+function circle(x,y,r,color,width){
+  if(r<=0) return;
+  ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2);
+  if(width){ ctx.lineWidth=width; ctx.strokeStyle=color; ctx.beginPath(); ctx.arc(x,y,r-width/2,0,Math.PI*2); ctx.stroke(); }
+  else { ctx.fillStyle=color; ctx.fill(); }
+}
+function drawBall(pos, idx, scale=1, fade=0){
+  const [x,y]=pos; const radius=Math.trunc(CELL*0.38*scale);
+  if(radius<=0) return;
+  const col=blend(COLORS[idx], BG_BOARD, fade);
+  circle(x+3, y+4, radius, rgb(blend(BG_BOARD,[0,0,0],0.45)));
+  circle(x, y, radius, rgb(col));
+  const hr=Math.max(2, Math.floor(radius/4));
+  circle(x-Math.floor(radius/3), y-Math.floor(radius/3), hr, rgb(blend(col,[255,255,255],0.55)));
+}
+function text(s, font, pos, color=TXT, center=false){
+  ctx.font=font; ctx.fillStyle=rgb(color);
+  ctx.textAlign=center?"center":"left"; ctx.textBaseline=center?"middle":"top";
+  ctx.fillText(s, pos[0], pos[1]);
+}
+function roundRect(x,y,w,h,rad){
+  ctx.beginPath(); ctx.moveTo(x+rad,y); ctx.arcTo(x+w,y,x+w,y+h,rad); ctx.arcTo(x+w,y+h,x,y+h,rad);
+  ctx.arcTo(x,y+h,x,y,rad); ctx.arcTo(x,y,x+w,y,rad); ctx.closePath();
+}
+
+function draw(g, mouse){
+  ctx.fillStyle=rgb(BG_PANEL); ctx.fillRect(0,0,LW,LH);
+  ctx.fillStyle=rgb(BG_BOARD); ctx.fillRect(0,0,SIZE*CELL,HEIGHT);
+  ctx.strokeStyle=rgb(GRID_LINE); ctx.lineWidth=1;
+  for(let i=0;i<=SIZE;i++){
+    ctx.beginPath(); ctx.moveTo(i*CELL+0.5,0); ctx.lineTo(i*CELL+0.5,HEIGHT); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0,i*CELL+0.5); ctx.lineTo(SIZE*CELL,i*CELL+0.5); ctx.stroke();
+  }
+  if(g.state==="SELECT" && g.selected && g.reachable.size){
+    ctx.fillStyle="rgba(120,220,150,"+(34/255)+")";
+    for(const k of g.reachable){ const r=Math.floor(k/SIZE), c=k%SIZE; roundRect(c*CELL+3, r*CELL+3, CELL-6, CELL-6, 10); ctx.fill(); }
+  }
+  if(g.state==="SELECT" && g.selected && mouse){
+    const hr=Math.floor(mouse[1]/CELL), hc=Math.floor(mouse[0]/CELL);
+    if(g.inBoard(hr,hc) && g.reachable.has(key(hr,hc))){
+      const path=g.findPath(g.selected,[hr,hc]);
+      if(path) for(const rc of path.slice(1,-1)){ const p=Game.center(rc[0],rc[1]); circle(p[0],p[1],5,rgb(ACCENT)); }
+    }
+  }
+  for(const d of g.drops){
+    const [x,y]=Game.center(d.r,d.c); const t=Math.min(1,d.t); const ys=-CELL;
+    drawBall([x, ys+(y-ys)*(t*t)], d.color);
+  }
+  for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++) if(g.grid[r][c]!==null) drawBall(Game.center(r,c), g.grid[r][c]);
+  if(g.state==="SELECT" && g.selected){ const p=Game.center(g.selected[0],g.selected[1]); circle(p[0],p[1],Math.trunc(CELL*0.45),rgb(ACCENT),3); }
+  if(g.move) drawBall(pointAlong(g.move.pts, g.move.dist), g.move.color);
+  for(const p of g.pops){
+    const t=Math.min(1,p.t/POP_TIME);
+    drawBall(p.pos, p.color, 1-0.9*t, t*0.8);
+    if(t>0.3){ const ring=Math.trunc(CELL*0.30*(t-0.3)/0.7); if(ring>=2) circle(p.pos[0],p.pos[1],ring,rgb(blend(BG_BOARD,[255,255,255],0.6)),2); }
+  }
+  for(const p of g.popups){
+    const t=p.t; const color=blend(ACCENT,BG_BOARD,Math.max(0,t-0.5)*2);
+    text(p.text, F_BIG, [p.pos[0], p.pos[1]-34*t], color, true);
+  }
+  // ---- Seitenpanel (breit: rechts daneben, schmal/Hochformat: darunter) ----
+  if(!TALL){
+    const px=SIZE*CELL+20;
+    text("KUGELSPIEL", F_TITLE, [px,18], ACCENT);
+    text("Punkte: "+g.score, F_BIG, [px,70]);
+    text("Zug: "+g.turn, F_NORM, [px,108]);
+    text("Diagonal-Reihen: "+(g.diagonals?"AN":"AUS"), F_NORM, [px,136], g.diagonals?GOOD:TXT_DIM);
+    if(g.chain>1) text("Kette x"+g.chain, F_NORM, [px,164], GOOD);
+    text(g.message, F_NORM, [px,192], g.state==="GAMEOVER"?BAD:TXT_DIM);
+    let y=244;
+    text("Steuerung", F_NORM, [px,y], TXT_DIM);
+    for(const line of [TOUCH?"Tippen: Kugel + Zielfeld":"Klick: Kugel + Zielfeld","Leertaste: Zug übergehen","D: Diagonal-Reihen an/aus","R: neu starten   ESC: beenden"]){ y+=24; text(line, F_SMALL, [px,y], TXT_DIM); }
+    y+=30; text("Regeln", F_NORM, [px,y], TXT_DIM);
+    for(const line of ["3+ gleiche Farben in einer","Reihe fallen weg (Diagonal,","wenn Schalter D aktiv).","Nach jedem Zug: 3 neue Kugeln.","Kein Platz mehr = Spiel vorbei."]){ y+=22; text(line, F_SMALL, [px,y], TXT_DIM); }
+  } else {
+    const py=SIZE*CELL, px=16;
+    text("KUGELSPIEL", F_TITLE, [px,py+14], ACCENT);
+    text("Punkte: "+g.score, F_BIG, [px,py+52]);
+    text("Zug: "+g.turn, F_NORM, [px+200,py+56]);
+    text("Diagonal-Reihen: "+(g.diagonals?"AN":"AUS"), F_NORM, [px,py+84], g.diagonals?GOOD:TXT_DIM);
+    if(g.chain>1) text("Kette x"+g.chain, F_NORM, [px+250,py+84], GOOD);
+    text(g.message, F_NORM, [px,py+110], g.state==="GAMEOVER"?BAD:TXT_DIM);
+    text("3+ gleiche Farben in einer Reihe fallen weg.", F_SMALL, [px,py+140], TXT_DIM);
+    text("Nach jedem Zug: 3 neue Kugeln.", F_SMALL, [px,py+160], TXT_DIM);
+  }
+  if(g.state==="GAMEOVER"){
+    ctx.fillStyle="rgba(0,0,0,"+(170/255)+")"; ctx.fillRect(0,0,SIZE*CELL,HEIGHT);
+    const cx=Math.floor(SIZE*CELL/2);
+    text("Spiel vorbei!", F_TITLE, [cx,54], TXT, true);
+    text("Punkte: "+g.score+"   Zug: "+g.turn, F_BIG, [cx,94], TXT, true);
+    let y=128; text("Highscore (Top "+MAX_HIGHSCORES+")", F_NORM, [cx,y], ACCENT, true);
+    if(!g.highscores.length){ y+=26; text("(noch keine Einträge)", F_SMALL, [cx,y], TXT_DIM, true); }
+    g.highscores.slice(0,MAX_HIGHSCORES).forEach((e,i)=>{ y+=26; text((i+1)+".  "+e.score+" Punkte  ·  Zug "+e.turn, F_SMALL, [cx,y], i===g.hsIndex?ACCENT:TXT, true); });
+    y+=34; text(TOUCH?"„Neustart“ für neues Spiel":"R für Neustart", F_NORM, [cx,y], GOOD, true);
+  }
+  if(quitted){
+    ctx.fillStyle="rgba(0,0,0,0.85)"; ctx.fillRect(0,0,LW,LH);
+    text("Spiel beendet", F_TITLE, [LW/2,LH/2-20], TXT, true);
+    text("Tab schließen oder R für ein neues Spiel", F_NORM, [LW/2,LH/2+20], TXT_DIM, true);
+  }
+}
+
+// ---------------------------------- Hauptloop ---------------------------------
+const game=new Game();
+let mouse=null, quitted=false;
+let TALL=false, LW=WIDTH, LH=HEIGHT;
+const TOUCH=("ontouchstart" in window) || (navigator.maxTouchPoints>0);
+const buttons=document.getElementById("buttons");
+function fit(){
+  const vw=document.documentElement.clientWidth||window.innerWidth;
+  const vh=window.innerHeight||document.documentElement.clientHeight;
+  const btnH=(buttons.offsetHeight||54)+14;
+  TALL = vw < vh;                      // Hochformat: Panel unter dem Brett
+  LW = TALL ? SIZE*CELL : WIDTH;
+  LH = TALL ? SIZE*CELL+180 : HEIGHT;
+  const scale=Math.max(0.1, Math.min((vw-16)/LW, (vh-16-btnH)/LH));
+  const cssW=Math.floor(LW*scale), cssH=Math.floor(LH*scale);
+  const dpr=Math.min(3, window.devicePixelRatio||1);
+  canvas.style.width=cssW+"px"; canvas.style.height=cssH+"px";
+  canvas.width=Math.max(1,Math.round(cssW*dpr)); canvas.height=Math.max(1,Math.round(cssH*dpr));
+  ctx.setTransform(canvas.width/LW,0,0,canvas.height/LH,0,0);
+  buttons.style.width=cssW+"px";
+}
+window.addEventListener("resize", fit);
+window.addEventListener("orientationchange", ()=>setTimeout(fit,150));
+fit();
+function toGame(x,y){ const b=canvas.getBoundingClientRect(); return [(x-b.left)*LW/b.width, (y-b.top)*LH/b.height]; }
+function tapAt(x,y){
+  if(quitted) return;
+  mouse=toGame(x,y);
+  if(game.state==="SELECT"){ const r=Math.floor(mouse[1]/CELL), c=Math.floor(mouse[0]/CELL); if(game.inBoard(r,c)) game.select(r,c); }
+}
+if(window.PointerEvent){
+  canvas.addEventListener("pointerdown", ev=>{
+    if(ev.pointerType==="mouse" && ev.button!==0) return;
+    ev.preventDefault(); try{canvas.focus({preventScroll:true});}catch(e){}
+    tapAt(ev.clientX, ev.clientY);
+  });
+  canvas.addEventListener("pointermove", ev=>{ if(ev.pointerType==="mouse") mouse=toGame(ev.clientX,ev.clientY); });
+  canvas.addEventListener("pointerleave", ev=>{ if(ev.pointerType==="mouse") mouse=null; });
+} else {
+  canvas.addEventListener("touchstart", ev=>{ ev.preventDefault(); const t=ev.changedTouches[0]; tapAt(t.clientX,t.clientY); }, {passive:false});
+  canvas.addEventListener("mousedown", ev=>{ if(ev.button===0) tapAt(ev.clientX,ev.clientY); });
+  canvas.addEventListener("mousemove", ev=>{ mouse=toGame(ev.clientX,ev.clientY); });
+  canvas.addEventListener("mouseleave", ()=>{ mouse=null; });
+}
+// kein Doppeltipp-Zoom / Scrollen auf dem Spielfeld
+canvas.addEventListener("touchmove", ev=>ev.preventDefault(), {passive:false});
+document.addEventListener("gesturestart", ev=>ev.preventDefault());
+function pressKey(k){
+  if(quitted){ if(k==="r"){ quitted=false; game.reset(); } return; }
+  // wie im Original: ESC außerhalb der Auswahlphase beendet das Spiel
+  if(k==="escape" && !game.handleKey(k)){ quitted=true; return; }
+  if(k!=="escape") game.handleKey(k);
+}
+window.addEventListener("keydown", ev=>{
+  let k=(ev.key||"").toLowerCase(); if(k==="esc") k="escape"; if(k==="spacebar") k=" ";
+  if(["r"," ","d","escape"].indexOf(k)<0) return;
+  ev.preventDefault(); pressKey(k);
+});
+function bindBtn(id,k){
+  const b=document.getElementById(id);
+  b.addEventListener("click", ev=>{ ev.preventDefault(); pressKey(k); b.blur(); });
+}
+bindBtn("bDiag","d"); bindBtn("bSkip"," "); bindBtn("bNew","r");
+const bDiag=document.getElementById("bDiag"), bSkip=document.getElementById("bSkip");
+let lastUi="";
+function syncUi(){
+  const s=game.diagonals+"|"+(game.state==="SELECT"&&!quitted);
+  if(s===lastUi) return; lastUi=s;
+  bDiag.textContent="Diagonalen: "+(game.diagonals?"AN":"AUS");
+  bDiag.className=game.diagonals?"on":"";
+  bDiag.disabled=bSkip.disabled=!(game.state==="SELECT"&&!quitted);
+  bDiag.style.opacity=bSkip.style.opacity=bDiag.disabled?"0.5":"1";
+}
+let last=(window.performance&&performance.now)?performance.now():Date.now();
+function frame(now){
+  if(typeof now!=="number") now=Date.now();
+  const dt=Math.max(0,Math.min(0.1,(now-last)/1000)); last=now;
+  try{
+    if(!quitted) game.update(dt);
+    draw(game, mouse);
+    syncUi();
+  }catch(e){ if(window.console) console.error(e); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+try{canvas.focus({preventScroll:true});}catch(e){}
+window.__game = game;
+</script>
+</body>
+</html>
